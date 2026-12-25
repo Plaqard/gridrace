@@ -1,0 +1,25 @@
+[package]
+name = "gridrace"
+version = "0.1.0"
+edition = "2021"
+description = "Dijkstra, A*, Greedy best-first and Theta* racing on an occupancy grid"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "gridrace"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# The tests run thousands of searches and frames; debug checks stay on.
+[profile.test]
+opt-level = 2
