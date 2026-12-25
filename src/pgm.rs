@@ -58,6 +58,12 @@ pub fn parse(bytes: &[u8], thresholds: Thresholds) -> Result<Grid, PgmError> {
         Some(b"P2") => false,
         _ => return err("not a PGM file (expected it to start with P5 or P2)"),
     };
+    if bytes
+        .get(2)
+        .is_some_and(|b| !b.is_ascii_whitespace() && *b != b'#')
+    {
+        return err("not a PGM file (P5 or P2 must be followed by whitespace)");
+    }
     let mut reader = Reader { bytes, at: 2 };
     let width = reader.number("width")?;
     let height = reader.number("height")?;

@@ -81,6 +81,21 @@ pub fn pick_in(region: &[Cell], grid: &Grid, rng: &mut Rng) -> Option<(Cell, Cel
     Some(best)
 }
 
+/// Picks a cell that can be reached from `from`, preferring distant ones.
+/// `None` if there is no other reachable cell.
+pub fn pick_partner(grid: &Grid, from: Cell, rng: &mut Rng) -> Option<Cell> {
+    let mut region = grid.reachable(from);
+    region.retain(|c| *c != from);
+    let mut best = *region.get(rng.below(region.len()))?;
+    for _ in 0..4 {
+        let c = region[rng.below(region.len())];
+        if c.dist(from) > best.dist(from) {
+            best = c;
+        }
+    }
+    Some(best)
+}
+
 fn border(grid: &mut Grid) {
     let (w, h) = (grid.width(), grid.height());
     fill(grid, 0, 0, w, 1, true);

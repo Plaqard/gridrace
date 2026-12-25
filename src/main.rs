@@ -1,4 +1,4 @@
-use gridrace::mapgen::{generate, pick_endpoints, MapKind, MIN_SIDE};
+use gridrace::mapgen::{generate, pick_endpoints, pick_partner, MapKind, MIN_SIDE};
 use gridrace::pgm::{self, Thresholds};
 use gridrace::rng::Rng;
 use gridrace::{term, Cell, Grid, Planner, Search, Status};
@@ -224,10 +224,18 @@ fn race(o: &Options) -> Result<String, String> {
     }
     let (start, goal) = match (o.start, o.goal) {
         (Some(start), Some(goal)) => (start, goal),
-        (start, goal) => {
-            let mut rng = Rng::new(o.seed);
-            let random = pick_endpoints(&grid, &mut rng).ok_or("the map has no free space")?;
-            (start.unwrap_or(random.0), goal.unwrap_or(random.1))
+        (None, None) => pick_endpoints(&grid, &mut Rng::new(o.seed))
+            .ok_or("the map has no two connected free cells")?,
+        // With one end given, the other must be somewhere it can reach.
+        (Some(given), None) | (None, Some(given)) => {
+            let other = pick_partner(&grid, given, &mut Rng::new(o.seed)).ok_or_else(|| {
+                format!("no other cell can be reached from {},{}", given.x, given.y)
+            })?;
+            if o.start.is_some() {
+                (given, other)
+            } else {
+                (other, given)
+            }
         }
     };
 

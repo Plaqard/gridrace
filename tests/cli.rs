@@ -54,9 +54,26 @@ fn loads_a_pgm() {
 }
 
 #[test]
+fn a_single_given_end_gets_a_reachable_partner() {
+    // The two cells on the left are cut off from the larger region.
+    let path = temp_file("split.pgm", b"P2 7 1 1 1 1 0 1 1 1 1");
+    let path = path.to_str().unwrap();
+    for seed in 0..20 {
+        let seed = seed.to_string();
+        let base = ["--pgm", path, "--runs", "1", "--seed", &seed];
+        let start = stdout(&[&base[..], &["--start", "0,0"]].concat());
+        assert!(start.contains("0,0 -> 1,0"), "{start}");
+        let goal = stdout(&[&base[..], &["--goal", "0,0"]].concat());
+        assert!(goal.contains("1,0 -> 0,0"), "{goal}");
+    }
+}
+
+#[test]
 fn bad_input_is_a_clean_error() {
     let truncated = temp_file("short.pgm", b"P5\n50 50\n255\n\0\0");
     let solid = temp_file("solid.pgm", b"P5\n2 2\n255\n\0\0\0\0");
+    let single = temp_file("single.pgm", b"P2 1 1 1 1");
+    let single = single.to_str().unwrap();
     let cases: &[(&[&str], &str)] = &[
         (&["--nope"], "unknown option"),
         (&["--seed"], "needs a value"),
@@ -73,7 +90,12 @@ fn bad_input_is_a_clean_error() {
         (&["--goal", "-4,999"], "outside"),
         (&["--pgm", "/no/such/file.pgm"], "cannot read"),
         (&["--pgm", truncated.to_str().unwrap()], "truncated"),
-        (&["--pgm", solid.to_str().unwrap()], "no free space"),
+        (&["--pgm", single], "no two connected free cells"),
+        (&["--pgm", single, "--goal", "0,0"], "no other cell"),
+        (
+            &["--pgm", solid.to_str().unwrap()],
+            "no two connected free cells",
+        ),
     ];
     for (args, expected) in cases {
         let out = run(args);

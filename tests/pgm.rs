@@ -76,6 +76,7 @@ fn thresholds_and_negate() {
 fn bad_files_give_errors() {
     assert!(error(b"").contains("not a PGM"));
     assert!(error(b"P6 1 1 255\n\0\0\0").contains("not a PGM"));
+    assert!(error(b"P51 1 255\na").contains("not a PGM"));
     assert!(error(b"P5").contains("missing width"));
     assert!(error(b"P5 3").contains("missing height"));
     assert!(error(b"P5 3 x 255\n").contains("expected a number"));
