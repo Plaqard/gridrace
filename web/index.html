@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gridrace</title>
+<style>
+  body { margin: 0; background: #0c0f12; color: #ece8e1; font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 24px 16px; }
+  h1 { font-size: 22px; margin: 0; }
+  p { color: #8f8a82; margin: 4px 0 16px; }
+  .labels { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; font-size: 13px; padding: 6px 2px; }
+  .labels span { color: #8f8a82; font-variant-numeric: tabular-nums; }
+  canvas { display: block; width: 100%; aspect-ratio: 3 / 2; cursor: crosshair; touch-action: none; }
+  button { margin-top: 12px; padding: 8px 14px; font: inherit; color: inherit; background: #15171a; border: 1px solid #5a5e64; border-radius: 4px; cursor: pointer; }
+</style>
+<main>
+  <h1>gridrace</h1>
+  <p id="note">Four path planners, one map, the same number of cells expanded per frame. Click a pane to move the goal.</p>
+  <div class="labels"><div>Dijkstra <span></span></div><div>A* <span></span></div></div>
+  <canvas id="view" aria-label="Four path planners searching the same map"></canvas>
+  <div class="labels"><div>Greedy <span></span></div><div>Theta* <span></span></div></div>
+  <button id="map">New map</button>
+</main>
+<script type="module">
+  const canvas = document.getElementById("view");
+  const labels = document.querySelectorAll(".labels span");
+  try {
+    const response = await fetch("gridrace.wasm");
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
+    const demo = instance.exports;
+    demo.init(Math.random() * 2 ** 32);
+    const width = (canvas.width = demo.width());
+    const height = (canvas.height = demo.height());
+    const context = canvas.getContext("2d");
+
+    const point = (event, down) => {
+      const box = canvas.getBoundingClientRect();
+      demo.pointer(
+        ((event.clientX - box.left) / box.width) * width,
+        ((event.clientY - box.top) / box.height) * height,
+        down,
+      );
+    };
+    canvas.addEventListener("pointerdown", (e) => point(e, 1));
+    canvas.addEventListener("pointermove", (e) => e.buttons && point(e, 1));
+    window.addEventListener("pointerup", (e) => point(e, 0));
+    window.addEventListener("pointercancel", (e) => point(e, 0));
+    document.getElementById("map").addEventListener("click", () => demo.action(0));
+
+    // Tick at 60 Hz whatever the display's refresh rate.
+    let last = performance.now();
+    let owed = 0;
+    const frame = (now) => {
+      owed = Math.min(owed + (now - last) * 0.06, 4);
+      last = now;
+      for (; owed >= 1; owed--) demo.tick();
+      const bytes = new Uint8ClampedArray(demo.memory.buffer, demo.frame_ptr(), width * height * 4);
+      context.putImageData(new ImageData(bytes, width, height), 0, 0);
+      labels.forEach((label, i) => {
+        const length = demo.stat(4 + i);
+        label.textContent = `${demo.stat(i)} expanded` + (length ? `, path ${length.toFixed(1)}` : "");
+      });
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+  } catch (error) {
+    document.getElementById("note").textContent =
+      `Could not load gridrace.wasm (${error.message}). Build it and serve this folder over HTTP; see the README.`;
+  }
+</script>
+</html>
