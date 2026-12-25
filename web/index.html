@@ -5,20 +5,28 @@
 <title>gridrace</title>
 <style>
   body { margin: 0; background: #0c0f12; color: #ece8e1; font: 15px/1.5 system-ui, sans-serif; }
-  main { max-width: 960px; margin: 0 auto; padding: 24px 16px; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 16px; }
   h1 { font-size: 22px; margin: 0; }
   p { color: #8f8a82; margin: 4px 0 16px; }
-  .labels { display: grid; grid-template-columns: 1fr 1fr; gap: 0 8px; font-size: 13px; padding: 6px 2px; }
-  .labels span { color: #8f8a82; font-variant-numeric: tabular-nums; }
+  .view { position: relative; }
+  .labels { position: absolute; inset: 0; display: grid; grid-template: 1fr 1fr / 1fr 1fr; pointer-events: none; font-size: clamp(9px, 1.5vw, 13px); line-height: 1.35; }
+  .labels div { padding: 1.4% 2.4%; }
+  .labels span { display: block; color: #8f8a82; font-variant-numeric: tabular-nums; }
   canvas { display: block; width: 100%; aspect-ratio: 3 / 2; cursor: crosshair; touch-action: none; }
   button { margin-top: 12px; padding: 8px 14px; font: inherit; color: inherit; background: #15171a; border: 1px solid #5a5e64; border-radius: 4px; cursor: pointer; }
 </style>
 <main>
   <h1>gridrace</h1>
   <p id="note">Four path planners, one map, the same number of cells expanded per frame. Click a pane to move the goal.</p>
-  <div class="labels"><div>Dijkstra <span></span></div><div>A* <span></span></div></div>
-  <canvas id="view" aria-label="Four path planners searching the same map"></canvas>
-  <div class="labels"><div>Greedy <span></span></div><div>Theta* <span></span></div></div>
+  <div class="view">
+    <canvas id="view" width="960" height="640" aria-label="Four path planners searching the same map"></canvas>
+    <div class="labels">
+      <div>Dijkstra <span></span></div>
+      <div>A* <span></span></div>
+      <div>Greedy <span></span></div>
+      <div>Theta* <span></span></div>
+    </div>
+  </div>
   <button id="map">New map</button>
 </main>
 <script type="module">
