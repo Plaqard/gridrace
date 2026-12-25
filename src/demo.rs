@@ -1,83 +1,110 @@
-//! The animated four-pane race. Pure Rust: it only writes to a framebuffer.
+//! The animated four-pane race: rounds, timing and input. Drawing is in
+//! [`crate::render`].
 
 use crate::grid::{Cell, Grid};
 use crate::mapgen::{generate, pick_in, MapKind};
 use crate::planner::{Planner, Search, Status};
+use crate::render::*;
 use crate::rng::Rng;
 
-pub const WIDTH: usize = 480;
-pub const HEIGHT: usize = 320;
+pub use crate::render::{HEIGHT, WIDTH};
 
-/// Pixels per map cell.
-const CELL: usize = 4;
-const COLS: usize = 59;
-const ROWS: usize = 39;
-const MARGIN: usize = 2;
-const GUTTER: usize = 4;
+/// Ticks for the pulse to travel from start to goal.
+const REVEAL_TICKS: u32 = 48;
+/// Ticks the runner covers after the last pane has finished.
+const HOLD_TICKS: u32 = 150;
+/// Length of the cross-fade between rounds, and after a click.
+const FADE_TICKS: u32 = 45;
+const CLICK_FADE_TICKS: u32 = 18;
+const ROUNDS_PER_MAP: u32 = 2;
+/// Runner speed in cells per tick, the same in every pane.
+const RUNNER_SPEED: f32 = 1.5;
 
-/// Expansions per pane per tick. Equal for all panes, so it is a fair race.
-const RATE: u32 = 6;
-/// Ticks to draw a finished path.
-const REVEAL_TICKS: u32 = 40;
-/// Ticks to hold the finished picture (2 s at 60 Hz).
-const HOLD_TICKS: u32 = 120;
+/// Colour of cells that are on the open list.
+const EDGE: Rgb = [30.0, 112.0, 130.0];
+/// Cells of travel between contour lines, and the light they add.
+const CONTOUR: f32 = 10.0;
+const CONTOUR_GLOW: Rgb = [9.0, 44.0, 56.0];
 
-type Rgb = [f32; 3];
-const BACKGROUND: Rgb = [12.0, 15.0, 18.0];
-const PANEL: Rgb = [21.0, 23.0, 26.0];
-const WALL: Rgb = [90.0, 94.0, 100.0];
-const LIGHT: Rgb = [236.0, 232.0, 225.0];
-const ACCENT: Rgb = [255.0, 106.0, 61.0];
-const CYAN: Rgb = [95.0, 212.0, 224.0];
+/// Cells every pane expands on a given tick. The rate climbs steadily, which
+/// makes a flood's radius (rather than its area) grow at an even pace. It
+/// depends only on time, so no planner gets an advantage.
+fn rate(tick: u32) -> usize {
+    (3 + tick / 8).min(36) as usize
+}
 
 struct Pane {
     search: Search,
-    path: Vec<Cell>,
-    length: f32,
+    trace: Option<Trace>,
     /// Ticks since the search ended.
     since_done: u32,
+    /// Smoothed floor colour and emitted light per cell.
+    floor: Field,
+    light: Field,
 }
 
 pub struct Demo {
     rng: Rng,
     grid: Grid,
+    backdrop: Backdrop,
+    palette: Palette,
+    bloom: Bloom,
     kind: usize,
-    /// Cells that can be used as start or goal.
+    rounds_left: u32,
+    /// Cells that the start can reach.
     region: Vec<Cell>,
     start: Cell,
     goal: Cell,
     panes: Vec<Pane>,
+    /// First pane to reach the goal, and when.
+    leader: Option<(usize, u32)>,
     ticks: u32,
+    /// Tick at which the n-th expansion happened. Shared by all panes, because
+    /// they expand in step.
+    born: Vec<f32>,
     hold: u32,
+    fade: (u32, u32),
     /// Goal cell of the press in progress, so holding still does not restart.
     pressed: Option<Cell>,
-    frame: Vec<u8>,
+    frame: Vec<u32>,
+    old_frame: Vec<u32>,
 }
 
 impl Demo {
     pub fn new(seed: u32) -> Self {
+        let grid = Grid::new(COLS, ROWS);
         let mut demo = Demo {
             rng: Rng::new(0),
-            grid: Grid::new(COLS, ROWS),
+            backdrop: Backdrop::new(&grid),
+            grid,
+            palette: Palette::new(),
+            bloom: Bloom::new(),
             kind: 0,
+            rounds_left: 0,
             region: Vec::new(),
             start: Cell::new(1, 1),
             goal: Cell::new(1, 1),
             panes: Vec::new(),
+            leader: None,
             ticks: 0,
+            born: Vec::new(),
             hold: 0,
+            fade: (0, 1),
             pressed: None,
-            frame: vec![255; WIDTH * HEIGHT * 4],
+            frame: vec![BACKGROUND; WIDTH * HEIGHT],
+            old_frame: vec![BACKGROUND; WIDTH * HEIGHT],
         };
         demo.reset(seed);
         demo
     }
 
-    /// Starts over from a seed. The framebuffer stays where it is in memory.
+    /// Starts over from a seed, fading in from the background colour. The
+    /// framebuffer stays where it is in memory.
     pub fn reset(&mut self, seed: u32) {
         self.rng = Rng::new(u64::from(seed));
         self.kind = self.rng.below(MapKind::ALL.len());
         self.pressed = None;
+        self.frame.fill(BACKGROUND);
         self.new_map();
     }
 
@@ -86,53 +113,96 @@ impl Demo {
         self.kind = (self.kind + 1) % MapKind::ALL.len();
         let seed = u64::from(self.rng.next_u32());
         self.grid = generate(MapKind::ALL[self.kind], COLS, ROWS, seed);
+        self.backdrop = Backdrop::new(&self.grid);
         self.region = self.grid.largest_region();
+        self.rounds_left = ROUNDS_PER_MAP;
         self.new_endpoints();
     }
 
     fn new_endpoints(&mut self) {
-        if let Some((start, goal)) = pick_in(&self.region, &self.grid, &mut self.rng) {
-            self.start = start;
-            self.goal = goal;
+        self.rounds_left = self.rounds_left.saturating_sub(1);
+        let mut visible = self.region.clone();
+        visible.retain(|c| !under_label(*c));
+        // Of a few random pairs, take the one with the biggest detour. Routes
+        // that are nearly straight make a dull race.
+        let mut most = 0.0;
+        for _ in 0..8 {
+            let Some((start, goal)) = pick_in(&visible, &self.grid, &mut self.rng) else {
+                break;
+            };
+            let mut search = Search::new(Planner::AStar, &self.grid, start, goal);
+            search.run(&self.grid);
+            let length = search.path_length(&self.grid).unwrap_or(0.0);
+            let detour = length / start.dist(goal).max(1.0);
+            if detour > most {
+                most = detour;
+                self.start = start;
+                self.goal = goal;
+            }
         }
-        self.restart();
+        self.restart(FADE_TICKS);
     }
 
-    fn restart(&mut self) {
+    fn restart(&mut self, fade: u32) {
         self.panes = Planner::ALL
             .iter()
             .map(|p| Pane {
                 search: Search::new(*p, &self.grid, self.start, self.goal),
-                path: Vec::new(),
-                length: 0.0,
+                trace: None,
                 since_done: 0,
+                floor: new_field(),
+                light: new_field(),
             })
             .collect();
+        self.leader = None;
         self.ticks = 0;
+        self.born.clear();
+        self.born.push(0.0);
         self.hold = 0;
-        self.render();
+        self.fade = (fade, fade);
+        self.old_frame.copy_from_slice(&self.frame);
     }
 
     /// Advances one frame and redraws.
     pub fn tick(&mut self) {
+        if self.hold > HOLD_TICKS {
+            if self.rounds_left == 0 {
+                self.new_map();
+            } else {
+                self.new_endpoints();
+            }
+        }
+        self.advance();
+        self.render();
+    }
+
+    fn advance(&mut self) {
+        let budget = rate(self.ticks);
+        for i in 1..=budget {
+            self.born.push(self.ticks as f32 + i as f32 / budget as f32);
+        }
         self.ticks += 1;
         let mut all_drawn = true;
         for pane in &mut self.panes {
             if pane.search.status() != Status::Running {
                 pane.since_done += 1;
-            } else if pane.search.step(&self.grid, RATE as usize) == Status::Found {
-                pane.path = corners(&pane.search.path(&self.grid).unwrap_or_default());
-                pane.length = pane.search.path_length(&self.grid).unwrap_or(0.0) as f32;
+            } else if pane.search.step(&self.grid, budget) == Status::Found {
+                pane.trace = pane
+                    .search
+                    .path(&self.grid)
+                    .map(|p| Trace::new(&corners(&p)));
             }
             all_drawn &= pane.since_done >= REVEAL_TICKS;
         }
+        if self.leader.is_none() {
+            // On the same tick, fewer expansions got there first.
+            self.leader = (0..self.panes.len())
+                .filter(|i| self.panes[*i].search.status() == Status::Found)
+                .min_by_key(|i| self.panes[*i].search.expanded())
+                .map(|i| (i, self.ticks));
+        }
         if all_drawn {
             self.hold += 1;
-        }
-        if self.hold > HOLD_TICKS {
-            self.new_endpoints();
-        } else {
-            self.render();
         }
     }
 
@@ -155,11 +225,12 @@ impl Demo {
             .min_by(|a, b| a.dist(cell).total_cmp(&b.dist(cell)));
         if let Some(goal) = nearest.copied() {
             self.goal = goal;
-            self.restart();
+            self.restart(CLICK_FADE_TICKS);
         }
     }
 
-    pub fn frame(&self) -> &[u8] {
+    /// Pixels in RGBA byte order.
+    pub fn frame(&self) -> &[u32] {
         &self.frame
     }
 
@@ -169,7 +240,7 @@ impl Demo {
         let pane = self.panes.get(id as usize % 4);
         match (pane, id) {
             (Some(p), 0..=3) => p.search.expanded() as f32,
-            (Some(p), 4..=7) => p.length,
+            (Some(p), 4..=7) => p.search.path_length(&self.grid).unwrap_or(0.0) as f32,
             _ => 0.0,
         }
     }
@@ -187,76 +258,113 @@ impl Demo {
     }
 
     fn render(&mut self) {
-        let mut canvas = Canvas {
-            pixels: &mut self.frame,
+        let now = self.ticks as f32;
+        let goal_cell = self.goal.y as usize * COLS + self.goal.x as usize;
+        let (start, goal) = (center(self.start), center(self.goal));
+        // Slow triangle wave, smoothed: one beat every 1.5 seconds.
+        let beat = |offset: u32| {
+            let t = ((self.ticks + offset) % 90) as f32 / 90.0;
+            smooth(0.0, 1.0, 1.0 - (2.0 * t - 1.0).abs())
         };
-        canvas.rect(0, 0, WIDTH, HEIGHT, BACKGROUND);
-        for (i, pane) in self.panes.iter().enumerate() {
-            let (ox, oy) = pane_origin(i);
+
+        for (i, pane) in self.panes.iter_mut().enumerate() {
+            let done = pane.since_done as f32;
             // Once the path is known, dim the search so the path stands out.
-            let settle = (pane.since_done as f32 / REVEAL_TICKS as f32).min(1.0);
-            let strength = 1.0 - 0.4 * settle;
-            for y in 0..ROWS {
-                for x in 0..COLS {
-                    let cell = Cell::new(x as i32, y as i32);
-                    let color = if self.grid.is_blocked(cell) {
-                        WALL
-                    } else if let Some(order) = pane.search.order_of(&self.grid, cell) {
-                        let age = self.ticks.saturating_sub(order.div_ceil(RATE)) as f32;
-                        let glow = 0.17 + 0.6 * 18.0 / (18.0 + age);
-                        mix(PANEL, CYAN, glow * strength)
-                    } else if pane.search.is_open(&self.grid, cell) {
-                        mix(PANEL, CYAN, 0.95 * strength * (1.0 - 0.6 * settle))
-                    } else {
-                        PANEL
-                    };
-                    canvas.rect(ox + x * CELL, oy + y * CELL, CELL, CELL, color);
+            let settle = smooth(0.0, 70.0, done);
+            let dim = 1.0 - 0.42 * settle;
+            pane.search.each_cell(|c, order, cost| {
+                let (floor, light) = match order {
+                    // Reached but not expanded: a steady outline.
+                    0 => (EDGE.map(|v| v * (1.0 - 0.45 * settle)), [5.0, 22.0, 26.0]),
+                    n => {
+                        let (floor, light) = self.palette.explored(now - self.born[n as usize]);
+                        // Contour lines of equal distance from the start.
+                        let phase = (cost as f32 / CONTOUR).fract() * CONTOUR;
+                        let line = (1.0 - (phase - 1.2).abs() / 1.2).max(0.0);
+                        ([0, 1, 2].map(|i| floor[i] + CONTOUR_GLOW[i] * line), light)
+                    }
+                };
+                // Ease towards the target, so cells never pop.
+                pane.floor[c] = mix(pane.floor[c], floor.map(|v| v * dim), 0.3);
+                pane.light[c] = mix(pane.light[c], light.map(|v| v * dim), 0.3);
+            });
+            self.backdrop.pad_walls(&mut pane.floor);
+
+            let mut light = pane.light.clone();
+            let mut beam = None;
+            if let Some(trace) = &pane.trace {
+                let t = done / REVEAL_TICKS as f32;
+                let gone = done - REVEAL_TICKS as f32 - 6.0;
+                let lap = trace.length + RUNNER_TAIL + 12.0;
+                let b = Beam {
+                    head: (trace.length + 1.0) * smooth(0.0, 1.0, t),
+                    pulse: 1.0 - smooth(1.0, 1.6, t),
+                    runner: (gone > 0.0).then(|| gone * RUNNER_SPEED % lap),
+                };
+                b.shine(trace, &mut light);
+                beam = Some((trace, b));
+            }
+            let warm = 1.6 + 2.0 * beat(0);
+            light[goal_cell] = mix(light[goal_cell], ACCENT.map(|c| c * warm), 0.8);
+            self.bloom.spread(&mut light);
+
+            let mut view = PaneView::new(&mut self.frame, i);
+            view.compose(&self.backdrop, &pane.floor, &light, &self.palette);
+
+            if let Some((trace, beam)) = beam {
+                view.trace(trace, beam);
+                if beam.pulse > 0.0 && beam.head < trace.length {
+                    let at = trace.position(beam.head);
+                    view.blob(at, 16.0, HOT, 0.7);
+                }
+                if let Some(run) = beam.runner {
+                    // Fade out just past the goal, and in at the start.
+                    let shown = smooth(0.0, 5.0, run)
+                        * (1.0 - smooth(trace.length, trace.length + 4.0, run));
+                    let at = trace.position(run);
+                    view.blob(at, 18.0, ACCENT, 0.8 * shown);
+                    view.disc(at, 4.0, [255.0, 246.0, 236.0], shown);
+                }
+                // Two ripples when the pulse arrives.
+                for delay in [0.0, 14.0] {
+                    let t = (done - REVEAL_TICKS as f32 * 0.9 - delay) / 55.0;
+                    if (0.0..1.0).contains(&t) {
+                        let fade = (1.0 - t) * (1.0 - t);
+                        view.ring(goal, 6.0 + 46.0 * t.sqrt(), 1.4, ACCENT, 0.9 * fade);
+                    }
                 }
             }
 
-            let place = |c: Cell| {
-                let at = |o: usize, v: i32| o as f32 + (v as f32 + 0.5) * CELL as f32;
-                (at(ox, c.x), at(oy, c.y))
-            };
-            let shown = pane.length * settle;
-            canvas.path(&pane.path, shown, &place, 3.2, BACKGROUND, 0.75);
-            canvas.path(&pane.path, shown, &place, 1.5, ACCENT, 1.0);
+            // Goal: a dot inside a ring that slowly breathes, plus a faint
+            // ring that drifts outward.
+            let drift = (self.ticks % 90) as f32 / 90.0;
+            view.ring(goal, 7.0 + 13.0 * drift, 0.8, ACCENT, 0.55 * (1.0 - drift));
+            view.disc(goal, 8.4, [16.0, 12.0, 12.0], 0.75);
+            view.ring(goal, 6.2 + beat(0), 1.0, ACCENT, 1.0);
+            view.disc(goal, 2.8, mix(ACCENT, HOT, 0.5 * beat(0)), 1.0);
+            view.blob(start, 14.0, LIGHT, 0.3);
+            view.disc(start, 5.4, [10.0, 13.0, 16.0], 0.85);
+            view.disc(start, 3.7, LIGHT, 1.0);
 
-            // The goal ring breathes slowly.
-            let beat = (self.ticks % 60) as f32 / 60.0;
-            let pulse = 1.0 - (2.0 * beat - 1.0).abs();
-            let goal = place(self.goal);
-            canvas.disc(goal, 6.0 + 1.5 * pulse, BACKGROUND, 0.9);
-            canvas.disc(goal, 5.0 + 1.5 * pulse, ACCENT, 1.0);
-            canvas.disc(goal, 3.0 + 1.0 * pulse, BACKGROUND, 1.0);
-            canvas.disc(goal, 1.8, ACCENT, 1.0);
-            let start = place(self.start);
-            canvas.disc(start, 5.2, BACKGROUND, 0.9);
-            canvas.disc(start, 3.8, LIGHT, 1.0);
+            if let Some((leader, at)) = self.leader {
+                if leader == i {
+                    let t = now - at as f32;
+                    let s = smooth(0.0, 24.0, t) * (1.0 - smooth(50.0, 150.0, t));
+                    view.border(ACCENT, s);
+                }
+            }
+        }
+
+        let (left, total) = self.fade;
+        if left > 0 {
+            let keep = 256.0 * smooth(0.0, 1.0, left as f32 / total as f32);
+            cross_fade(&mut self.frame, &self.old_frame, keep as u32);
+            self.fade.0 -= 1;
         }
     }
 }
 
-fn pane_origin(i: usize) -> (usize, usize) {
-    (
-        MARGIN + (i % 2) * (COLS * CELL + GUTTER),
-        MARGIN + (i / 2) * (ROWS * CELL + GUTTER),
-    )
-}
-
-/// Map cell under a framebuffer pixel, whichever pane it is in.
-fn cell_at(x: i32, y: i32) -> Option<Cell> {
-    let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
-    (0..4).find_map(|i| {
-        let (ox, oy) = pane_origin(i);
-        let cx = x.checked_sub(ox)? / CELL;
-        let cy = y.checked_sub(oy)? / CELL;
-        (cx < COLS && cy < ROWS).then(|| Cell::new(cx as i32, cy as i32))
-    })
-}
-
-/// Drops the points in the middle of straight runs. Drawing one long line
-/// instead of many short ones keeps its edges even.
+/// Drops the points in the middle of straight runs.
 fn corners(path: &[Cell]) -> Vec<Cell> {
     let mut out: Vec<Cell> = Vec::new();
     for c in path {
@@ -268,78 +376,4 @@ fn corners(path: &[Cell]) -> Vec<Cell> {
         out.push(*c);
     }
     out
-}
-
-fn mix(a: Rgb, b: Rgb, t: f32) -> Rgb {
-    [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * t)
-}
-
-struct Canvas<'a> {
-    pixels: &'a mut [u8],
-}
-
-impl Canvas<'_> {
-    fn rect(&mut self, x: usize, y: usize, w: usize, h: usize, color: Rgb) {
-        let rgba = [color[0] as u8, color[1] as u8, color[2] as u8, 255];
-        for row in self.pixels.chunks_exact_mut(WIDTH * 4).skip(y).take(h) {
-            for pixel in row[x * 4..(x + w) * 4].chunks_exact_mut(4) {
-                pixel.copy_from_slice(&rgba);
-            }
-        }
-    }
-
-    fn disc(&mut self, center: (f32, f32), radius: f32, color: Rgb, alpha: f32) {
-        self.segment(center, center, radius, color, alpha);
-    }
-
-    /// Draws the first `shown` cells of length of a path.
-    fn path(
-        &mut self,
-        path: &[Cell],
-        shown: f32,
-        place: &dyn Fn(Cell) -> (f32, f32),
-        radius: f32,
-        color: Rgb,
-        alpha: f32,
-    ) {
-        let mut left = shown;
-        for pair in path.windows(2) {
-            if left <= 0.0 {
-                break;
-            }
-            let length = pair[0].dist(pair[1]) as f32;
-            let t = (left / length).min(1.0);
-            let (a, b) = (place(pair[0]), place(pair[1]));
-            let end = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
-            self.segment(a, end, radius, color, alpha);
-            left -= length;
-        }
-    }
-
-    /// Anti-aliased line with round ends.
-    fn segment(&mut self, a: (f32, f32), b: (f32, f32), radius: f32, color: Rgb, alpha: f32) {
-        let reach = radius + 1.0;
-        let span = |p: f32, q: f32, limit: usize| {
-            let lo = (p.min(q) - reach).max(0.0) as usize;
-            let hi = ((p.max(q) + reach).max(0.0) as usize + 1).min(limit);
-            lo..hi
-        };
-        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-        let len2 = (dx * dx + dy * dy).max(1e-6);
-        for y in span(a.1, b.1, HEIGHT) {
-            for x in span(a.0, b.0, WIDTH) {
-                let (px, py) = (x as f32 + 0.5 - a.0, y as f32 + 0.5 - a.1);
-                let t = ((px * dx + py * dy) / len2).clamp(0.0, 1.0);
-                let (ex, ey) = (px - t * dx, py - t * dy);
-                let cover = (radius + 0.5 - (ex * ex + ey * ey).sqrt()).clamp(0.0, 1.0) * alpha;
-                if cover > 0.0 {
-                    let i = (y * WIDTH + x) * 4;
-                    for (byte, c) in self.pixels[i..i + 3].iter_mut().zip(color) {
-                        let old = f32::from(*byte);
-                        *byte = (old + (c - old) * cover) as u8;
-                    }
-                }
-            }
-        }
-    }
 }

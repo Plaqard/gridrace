@@ -239,6 +239,16 @@ impl Search {
         }
     }
 
+    /// Calls `f(cell index, expansion order or 0, cost so far)` for every
+    /// cell that has been reached.
+    pub(crate) fn each_cell(&self, mut f: impl FnMut(usize, u32, f64)) {
+        for (i, (order, cost)) in self.order.iter().zip(&self.cost).enumerate() {
+            if cost.is_finite() {
+                f(i, *order, *cost);
+            }
+        }
+    }
+
     /// Path length in cells, once found.
     pub fn path_length(&self, grid: &Grid) -> Option<f64> {
         (self.status == Status::Found).then(|| self.cost[grid.index(self.goal)])

@@ -18,7 +18,7 @@ fn length(planner: Planner, grid: &Grid, start: Cell, goal: Cell) -> Option<f64>
 fn cases(count: u64) -> impl Iterator<Item = (Grid, Cell, Cell)> {
     (0..count).map(|seed| {
         let mut rng = Rng::new(seed ^ 0xabcd);
-        let kind = MapKind::ALL[seed as usize % 3];
+        let kind = MapKind::ALL[seed as usize % 4];
         let grid = generate(kind, rng.range(12, 80), rng.range(12, 60), seed);
         let (start, goal) = pick_endpoints(&grid, &mut rng).expect("map has free space");
         (grid, start, goal)
@@ -40,7 +40,7 @@ fn astar_matches_dijkstra() {
 #[test]
 fn dijkstra_matches_bellman_ford() {
     for seed in 0..30 {
-        let grid = generate(MapKind::ALL[seed as usize % 3], 20, 16, seed);
+        let grid = generate(MapKind::ALL[seed as usize % 4], 20, 16, seed);
         let (start, goal) = pick_endpoints(&grid, &mut Rng::new(seed)).unwrap();
         let (w, h) = (grid.width() as i32, grid.height() as i32);
         let mut cost = vec![f64::INFINITY; grid.cells()];

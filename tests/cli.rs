@@ -28,7 +28,7 @@ fn help_and_version() {
 
 #[test]
 fn table_and_drawing() {
-    for map in ["rooms", "maze", "scatter"] {
+    for map in ["rooms", "maze", "scatter", "caves"] {
         let text = stdout(&["--map", map, "--seed", "2", "--runs", "1", "--draw", "all"]);
         for name in ["Dijkstra", "A*", "Greedy", "Theta*"] {
             assert_eq!(text.lines().filter(|l| l.trim() == name).count(), 1);
@@ -61,7 +61,7 @@ fn bad_input_is_a_clean_error() {
         (&["--nope"], "unknown option"),
         (&["--seed"], "needs a value"),
         (&["--seed", "abc"], "not a valid number"),
-        (&["--map", "cave"], "unknown map"),
+        (&["--map", "swamp"], "unknown map"),
         (&["--draw", "rrt"], "unknown planner"),
         (&["--size", "80"], "expected WxH"),
         (&["--size", "2x2"], "between"),

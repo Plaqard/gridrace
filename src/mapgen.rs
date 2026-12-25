@@ -11,16 +11,24 @@ pub enum MapKind {
     Maze,
     /// Boxes and discs dropped at random.
     Scatter,
+    /// Winding natural-looking caverns.
+    Caves,
 }
 
 impl MapKind {
-    pub const ALL: [MapKind; 3] = [MapKind::Rooms, MapKind::Maze, MapKind::Scatter];
+    pub const ALL: [MapKind; 4] = [
+        MapKind::Rooms,
+        MapKind::Maze,
+        MapKind::Scatter,
+        MapKind::Caves,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             MapKind::Rooms => "rooms",
             MapKind::Maze => "maze",
             MapKind::Scatter => "scatter",
+            MapKind::Caves => "caves",
         }
     }
 }
@@ -40,6 +48,7 @@ pub fn generate(kind: MapKind, width: usize, height: usize, seed: u64) -> Grid {
         MapKind::Rooms => rooms(&mut grid, &mut rng),
         MapKind::Maze => maze(&mut grid, &mut rng),
         MapKind::Scatter => scatter(&mut grid, &mut rng),
+        MapKind::Caves => caves(&mut grid, &mut rng),
     }
     grid
 }
@@ -96,7 +105,7 @@ fn blocked(grid: &Grid, x: usize, y: usize) -> bool {
 /// wall ends in an existing door, so the whole floor stays connected.
 fn rooms(grid: &mut Grid, rng: &mut Rng) {
     let (w, h) = (grid.width(), grid.height());
-    let min_room = (w.min(h) / 5).max(5);
+    let min_room = (w.min(h) / 7).max(5);
     let door = (min_room / 3).max(2);
     // Free rectangles still to be split: x, y, width, height.
     let mut todo = vec![(1, 1, w - 2, h - 2)];
@@ -144,8 +153,9 @@ fn rooms(grid: &mut Grid, rng: &mut Rng) {
 
     // Pillars go only where the ring around them is free, so they can never
     // close a door or cut a room in two.
-    for _ in 0..w * h / 60 {
-        let (pw, ph) = (rng.range(1, 3), rng.range(1, 3));
+    let (small, large) = (1 + min_room / 9, (min_room / 3).max(3));
+    for _ in 0..w * h / 80 {
+        let (pw, ph) = (rng.range(small, large), rng.range(small, large));
         let (x, y) = (rng.range(1, w - 2), rng.range(1, h - 2));
         let clear = (y - 1..=y + ph).all(|cy| (x - 1..=x + pw).all(|cx| !blocked(grid, cx, cy)));
         if clear {
@@ -154,10 +164,11 @@ fn rooms(grid: &mut Grid, rng: &mut Rng) {
     }
 }
 
-/// Depth-first maze with corridors about three cells wide.
+/// Depth-first maze. Corridors are three cells wide, more on large maps.
 fn maze(grid: &mut Grid, rng: &mut Rng) {
     let (w, h) = (grid.width(), grid.height());
-    let (nx, ny) = (((w - 1) / 4).max(2), ((h - 1) / 4).max(2));
+    let pitch = (w.min(h) / 13).max(4);
+    let (nx, ny) = (((w - 1) / pitch).max(2), ((h - 1) / pitch).max(2));
     // Wall lines are spread evenly so that any map size fits.
     let line_x = |i: usize| i * (w - 1) / nx;
     let line_y = |i: usize| i * (h - 1) / ny;
@@ -209,21 +220,21 @@ fn maze(grid: &mut Grid, rng: &mut Rng) {
 
     for y in 0..ny {
         for x in 0..nx {
-            if x + 1 < nx && rng.chance(14) {
+            if x + 1 < nx && rng.chance(5) {
                 open_right(grid, x, y);
             }
-            if y + 1 < ny && rng.chance(14) {
+            if y + 1 < ny && rng.chance(5) {
                 open_down(grid, x, y);
             }
         }
     }
 }
 
-/// Drops obstacles one at a time until about a fifth of the floor is covered.
+/// Drops obstacles one at a time until about a quarter of the floor is covered.
 /// Their size grows with the map, so large maps do not need more of them.
 fn scatter(grid: &mut Grid, rng: &mut Rng) {
     let (w, h) = (grid.width(), grid.height());
-    let target = grid.blocked_count() + w * h * 22 / 100;
+    let target = grid.blocked_count() + w * h * 27 / 100;
     let biggest = (w.min(h) / 9).max(3);
     while grid.blocked_count() < target {
         let (x, y) = (rng.range(1, w - 2), rng.range(1, h - 2));
@@ -236,10 +247,53 @@ fn scatter(grid: &mut Grid, rng: &mut Rng) {
         for dy in -r..=r {
             for dx in -r..=r {
                 let (cx, cy) = (x as i32 + dx, y as i32 + dy);
-                if dx * dx + dy * dy <= r * r && cx >= 0 && cy >= 0 {
+                if dx * dx + dy * dy <= r * r + r && cx >= 0 && cy >= 0 {
                     grid.set(cx as usize, cy as usize, true);
                 }
             }
         }
+    }
+}
+
+/// Random noise smoothed until it forms caverns. Pockets that cannot be reached
+/// from the main cavern are filled in.
+fn caves(grid: &mut Grid, rng: &mut Rng) {
+    let (w, h) = (grid.width(), grid.height());
+    let mut best = Vec::new();
+    // Noise sometimes splits into small caverns, so try a few times.
+    for _ in 0..6 {
+        let mut cave = Grid::new(w, h);
+        border(&mut cave);
+        for y in 1..h - 1 {
+            for x in 1..w - 1 {
+                cave.set(x, y, rng.chance(45));
+            }
+        }
+        for _ in 0..5 {
+            let before = cave.clone();
+            for y in 1..h - 1 {
+                for x in 1..w - 1 {
+                    let walls = (y - 1..=y + 1)
+                        .flat_map(|cy| (x - 1..=x + 1).map(move |cx| (cx, cy)))
+                        .filter(|(cx, cy)| blocked(&before, *cx, *cy))
+                        .count();
+                    cave.set(x, y, walls >= 5);
+                }
+            }
+        }
+        let region = cave.largest_region();
+        if region.len() > best.len() {
+            best = region;
+        }
+        if best.len() * 100 > w * h * 40 {
+            break;
+        }
+    }
+    if best.len() < 2 {
+        return;
+    }
+    fill(grid, 0, 0, w, h, true);
+    for c in best {
+        grid.set(c.x as usize, c.y as usize, false);
     }
 }

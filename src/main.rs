@@ -14,7 +14,7 @@ USAGE:
     gridrace [OPTIONS]
 
 MAP:
-    --map KIND        rooms, maze or scatter (default: rooms)
+    --map KIND        rooms, maze, scatter or caves (default: rooms)
     --size WxH        size of the generated map in cells (default: 80x40)
     --seed N          seed for the map, start and goal (default: 1)
     --pgm FILE        load a ROS map_server PGM instead of generating a map
@@ -114,7 +114,7 @@ fn parse_args(args: &[String]) -> Result<Command, String> {
                     .into_iter()
                     .find(|k| k.name() == name)
                     .ok_or_else(|| {
-                        format!("unknown map '{name}' (expected rooms, maze or scatter)")
+                        format!("unknown map '{name}' (expected rooms, maze, scatter or caves)")
                     })?;
             }
             "--size" => {

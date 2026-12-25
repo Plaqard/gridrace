@@ -22,4 +22,4 @@ strip = true
 
 # The tests run thousands of searches and frames; debug checks stay on.
 [profile.test]
-opt-level = 2
+opt-level = 3

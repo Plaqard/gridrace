@@ -6,6 +6,7 @@ pub mod grid;
 pub mod mapgen;
 pub mod pgm;
 pub mod planner;
+mod render;
 pub mod rng;
 pub mod term;
 pub mod wasm;

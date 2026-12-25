@@ -35,7 +35,7 @@ pub extern "C" fn tick() {
 /// not change, but memory may grow, so rebuild JS views every frame.
 #[cfg_attr(target_arch = "wasm32", no_mangle)]
 pub extern "C" fn frame_ptr() -> *const u8 {
-    with(|demo| demo.frame().as_ptr())
+    with(|demo| demo.frame().as_ptr().cast())
 }
 
 #[cfg_attr(target_arch = "wasm32", no_mangle)]
